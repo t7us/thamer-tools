@@ -48,6 +48,48 @@ def scale_filter(short):
             "scale=trunc(iw/2)*2:trunc(ih/2)*2")
 
 
+EDIT_KEYS = ("exp", "con", "hi", "sh", "temp", "tint", "sat", "vib", "clar", "sharp", "vig")
+
+
+def grade(rgb, e):
+    """Editor colour math. The preview shader in PAGE mirrors it exactly."""
+    gain = 2 ** (e["exp"] * 1.5)
+    r = rgb[0] * gain * (1 + .2 * e["temp"])
+    g = rgb[1] * gain * (1 - .2 * e["tint"])
+    b = rgb[2] * gain * (1 - .2 * e["temp"])
+    luma = min(1, max(0, .2126 * r + .7152 * g + .0722 * b))
+    lift = .35 * (e["sh"] * (1 - luma) ** 2 * min(1, luma * 4) + e["hi"] * luma ** 2 * min(1, (1 - luma) * 4))
+    c = [(v + lift - .5) * (1 + .6 * e["con"]) + .5 for v in (r, g, b)]
+    luma = .2126 * c[0] + .7152 * c[1] + .0722 * c[2]
+    spread = min(1, max(0, max(c) - min(c)))
+    k = max(0, 1 + e["sat"] + e["vib"] * (1 - spread))
+    return [min(1, max(0, luma + (v - luma) * k)) for v in c]
+
+
+def editor_filters(o, folder):
+    e = {k: num(o, "e_" + k, 0, -100, 100) / 100 for k in EDIT_KEYS}
+    if not any(e.values()):
+        return []
+    f = []
+    if any(e[k] for k in EDIT_KEYS[:8]):
+        n = 33
+        cube = folder / "look.cube"
+        with open(cube, "w") as out:
+            out.write(f"LUT_3D_SIZE {n}\n")
+            for b in range(n):
+                for g in range(n):
+                    for r in range(n):
+                        out.write("%.6f %.6f %.6f\n" % tuple(grade((r / (n - 1), g / (n - 1), b / (n - 1)), e)))
+        f += ["format=gbrp", f"lut3d=file='{cube}'"]
+    if e["clar"] > 0:
+        f.append(f"format=yuv444p,unsharp=13:13:{e['clar'] * 1.5:.2f}:13:13:0")
+    if e["sharp"] > 0:
+        f.append(f"cas={e['sharp']:.2f}")
+    if e["vig"] > 0:
+        f.append(f"vignette=angle={e['vig'] * .6283:.4f}")
+    return f
+
+
 def look(o):
     """Denoise, colour and sharpening filters shared by video and images."""
     f = []
@@ -92,7 +134,7 @@ def build(o, src, out_dir):
 
     if tool == "image":
         kind = o.get("format") if o.get("format") in ("jpg", "png", "webp") else "jpg"
-        f = look(o)
+        f = look(o) + editor_filters(o, out_dir)
         k = num(o, "upscale", 1, 1, 4)
         if k > 1:
             f.insert(0, f"scale=iw*{k}:ih*{k}:flags=lanczos")
@@ -118,7 +160,7 @@ def build(o, src, out_dir):
                  "zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
     if o.get("stabilize") == "1":
         f.append("deshake")
-    f += look(o)
+    f += look(o) + editor_filters(o, out_dir)
     res = int(num(o, "res", 0, 0, 2160))
     if o.get("shape") == "vertical":
         w = res or 1080
@@ -222,12 +264,16 @@ PAGE = r"""<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>صَقْل by Thamer</title><style>
 :root{color-scheme:dark}body{margin:0;background:#0b0f14;color:#e8eef5;font:16px/1.6 system-ui,sans-serif}
 main{max-width:620px;margin:auto;padding:18px}h1{margin:0;color:#5eead4}h1 small,small{color:#93a4b8;font-size:14px}
-nav{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin:12px 0}
+nav{display:grid;grid-template-columns:repeat(6,1fr);gap:6px;margin:12px 0}
 button,select,input{font:inherit;box-sizing:border-box;border-radius:10px;border:1px solid #2b3645;background:#141b24;color:inherit;padding:10px}
 button{cursor:pointer}nav button{padding:8px 2px}nav button[aria-pressed=true],#go,a.save{background:#14b8a6;color:#04201c;font-weight:700;border:0}
 .card,.job{background:#141b24;border-radius:14px;padding:14px;margin-top:12px}.card select,.card input{width:100%;background:#0b0f14}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}label{display:block;font-size:14px}
 #go{width:100%;margin-top:14px;padding:14px}progress{width:100%}a.save{display:inline-block;padding:8px 18px;border-radius:10px;text-decoration:none;margin-inline-end:8px}
+#editor{padding-top:8px}#view{position:sticky;top:0;background:#141b24;z-index:1;padding-bottom:6px}
+#view canvas{display:block;max-width:100%;max-height:46vh;margin:auto;border-radius:10px}
+#sliders label{display:flex;justify-content:space-between;margin-top:8px}#sliders input,#seek{width:100%;padding:0;border:0;accent-color:#14b8a6;touch-action:pan-y}
+.row{display:flex;gap:6px;flex-wrap:wrap}.row button{flex:1}
 [hidden]{display:none!important}
 </style></head><body><main>
 <h1>صَقْل <small>by Thamer</small></h1>
@@ -254,18 +300,95 @@ button{cursor:pointer}nav button{padding:8px 2px}nav button[aria-pressed=true],#
 <label data-for="video gif audio">قص من (ثانية)<input name="from" type="number" min="0" step="0.1"></label>
 <label data-for="video gif audio">إلى (ثانية)<input name="to" type="number" min="0" step="0.1"></label>
 </div>
+<div id="editor" hidden>
+<div id="view" hidden><canvas id="cv"></canvas><input type="range" id="seek" min="0" max="1" step="0.001" value="0.3" dir="ltr"></div>
+<div id="edbar" class="row"></div>
+<button type="button" id="compare" style="width:100%;margin-top:6px">اضغط مطولاً لرؤية الأصل</button>
+<div id="sliders"></div>
+<div class="grid"><label>دقة التصدير<select id="edres"><option value="0">الأصلية</option><option value="1080">1080</option><option value="1440">1440</option><option value="2160">4K</option></select></label></div>
+<small>الألوان والإضاءة تطلع مثل المعاينة، أما الوضوح والحدة فتقريبية.</small>
+</div>
 <button id="go">ابدأ</button><div id="msg" role="status"></div>
 </div>
 <div id="jobs"></div>
 </main><script>
-const $=s=>document.querySelector(s), TABS={video:'فيديو',image:'صور',gif:'GIF',audio:'صوت MP3',compress:'ضغط'};
+const $=s=>document.querySelector(s), TABS={video:'فيديو',image:'صور',gif:'GIF',audio:'صوت MP3',compress:'ضغط',edit:'محرر'};
 let tab='video';
 function show(t){tab=t;
   document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.t===t));
+  $('#editor').hidden=t!=='edit';$('#opts').hidden=t==='edit';$('#go').textContent=t==='edit'?'تصدير':'ابدأ';
+  if(t==='edit')load();
   const eff=t==='compress'?'video':t;
   document.querySelectorAll('#opts label').forEach(l=>{const name=l.querySelector('[name]').name;
     l.hidden=t==='compress'?!['size','quality','res','from','to'].includes(name):!l.dataset.for.split(' ').includes(eff)});
   if(t==='compress'){$('[name=res]').value='0';$('[name=quality]').value='small'}}
+const SLIDERS=[['exp','التعريض',-100],['con','التباين',-100],['hi','الإضاءات',-100],['sh','الظلال',-100],['temp','حرارة اللون',-100],['tint','الصبغة',-100],['sat','التشبع',-100],['vib','الحيوية',-100],['clar','الوضوح',0],['sharp','الحدة',0],['vig','تعتيم الأطراف',0]];
+const LOOKS={'الأصل':{},'لمعة':{con:20,vib:35,sat:10,clar:60,sharp:50},'سينمائي':{con:25,temp:-12,sat:-15,hi:-20,vig:45},'دافئ':{temp:30,exp:8,vib:20},'ليلي':{exp:15,sh:40,hi:-25,temp:-10,vib:30,clar:30}};
+for(const [id,name,min] of SLIDERS){
+  $('#sliders').insertAdjacentHTML('beforeend',`<label><span>${name}</span><output id="o_${id}" dir="ltr">0</output></label><input type="range" id="e_${id}" min="${min}" max="100" value="0" dir="ltr">`);
+  const el=$('#e_'+id);el.oninput=()=>{$('#o_'+id).value=el.value;draw()};
+  el.ondblclick=()=>{el.value=0;el.oninput()}}
+function setLook(v){for(const [id] of SLIDERS){$('#e_'+id).value=v[id]||0;$('#o_'+id).value=v[id]||0}draw()}
+for(const [name,v] of Object.entries(LOOKS)){const b=document.createElement('button');b.type='button';b.textContent=name;b.onclick=()=>setLook(v);$('#edbar').append(b)}
+
+let gl,prog,source=null,original=false,isImage=false,fullW=0;
+function setup(){
+  gl=$('#cv').getContext('webgl',{preserveDrawingBuffer:true});if(!gl)return false;
+  prog=gl.createProgram();
+  for(const [type,code] of [[gl.VERTEX_SHADER,'attribute vec2 a;varying vec2 v;void main(){v=vec2(a.x+1.,1.-a.y)*.5;gl_Position=vec4(a,0,1);}'],
+   [gl.FRAGMENT_SHADER,`precision highp float;varying vec2 v;uniform sampler2D t;uniform vec2 px;
+   uniform float exp_,con,hi,sh,temp,tint,sat,vib,clar,sharp,vig;
+   const vec3 W=vec3(.2126,.7152,.0722);
+   void main(){
+     vec3 c=texture2D(t,v).rgb;
+     float g=pow(2.,exp_*1.5); c*=g*vec3(1.+.2*temp,1.-.2*tint,1.-.2*temp);
+     float l=clamp(dot(c,W),0.,1.);
+     c+=.35*(sh*(1.-l)*(1.-l)*min(1.,l*4.)+hi*l*l*min(1.,(1.-l)*4.));
+     c=(c-.5)*(1.+.6*con)+.5;
+     l=dot(c,W); float spread=clamp(max(c.r,max(c.g,c.b))-min(c.r,min(c.g,c.b)),0.,1.);
+     c=clamp(l+(c-l)*max(0.,1.+sat+vib*(1.-spread)),0.,1.);
+     float y=dot(texture2D(t,v).rgb,W), wide=0., near=0.;
+     for(int i=-2;i<=2;i++)for(int j=-2;j<=2;j++) wide+=dot(texture2D(t,v+vec2(float(i),float(j))*px*3.).rgb,W);
+     near=dot(texture2D(t,v+vec2(px.x,0)).rgb+texture2D(t,v-vec2(px.x,0)).rgb+texture2D(t,v+vec2(0,px.y)).rgb+texture2D(t,v-vec2(0,px.y)).rgb,W)*.25;
+     c+=(y-wide/25.)*clar*1.5 + clamp((y-near)*sharp,-.1,.1);
+     vec2 d=(v-.5)/px; float r=length(d)/length(.5/px);
+     float k=cos(vig*.6283*r); c*=k*k*k*k;
+     gl_FragColor=vec4(clamp(c,0.,1.),1);}`]]){
+    const s=gl.createShader(type);gl.shaderSource(s,code);gl.compileShader(s);
+    if(!gl.getShaderParameter(s,gl.COMPILE_STATUS)){console.error(gl.getShaderInfoLog(s));return false}
+    gl.attachShader(prog,s)}
+  gl.linkProgram(prog);gl.useProgram(prog);
+  gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
+  gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
+  for(const [k,x] of [[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE],[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_MAG_FILTER,gl.LINEAR]])gl.texParameteri(gl.TEXTURE_2D,k,x);
+  return true}
+const small=document.createElement('canvas');
+function frame(){ // copy the current picture into a phone-sized buffer
+  if(!source)return;const w=source.videoWidth||source.width,h=source.videoHeight||source.height;if(!w)return;
+  const k=Math.min(1,900/Math.max(w,h));fullW=w;small.width=Math.round(w*k);small.height=Math.round(h*k);
+  small.getContext('2d').drawImage(source,0,0,small.width,small.height);
+  const c=$('#cv');c.width=small.width;c.height=small.height;gl.viewport(0,0,c.width,c.height);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGB,gl.RGB,gl.UNSIGNED_BYTE,small);$('#view').hidden=false;draw()}
+function draw(){
+  if(!gl||!source||!small.width)return;
+  for(const [id] of SLIDERS)gl.uniform1f(gl.getUniformLocation(prog,id==='exp'?'exp_':id),original?0:$('#e_'+id).value/100);
+  const scale=small.width/fullW; gl.uniform2f(gl.getUniformLocation(prog,'px'),1/small.width*Math.max(.5,scale),1/small.height*Math.max(.5,scale));
+  gl.drawArrays(gl.TRIANGLE_STRIP,0,4)}
+let loaded=null;
+async function load(){
+  const f=$('#files').files[0];if(!f||f===loaded)return;
+  if(!gl&&!setup()){$('#msg').textContent='متصفحك ما يدعم المعاينة';return}
+  loaded=f;source=null;$('#view').hidden=true;isImage=f.type.startsWith('image/');$('#seek').hidden=isImage;
+  const fail=()=>$('#msg').textContent='المتصفح ما يقدر يعرض هذا الملف';
+  if(isImage){try{source=await createImageBitmap(f);frame()}catch{fail()}return}
+  const v=document.createElement('video');v.muted=true;v.playsInline=true;v.preload='auto';v.onerror=fail;
+  v.onloadedmetadata=()=>{source=v;v.currentTime=v.duration*$('#seek').value};v.onseeked=frame;v.src=URL.createObjectURL(f)}
+$('#files').onchange=()=>{if(tab==='edit')load()};
+$('#seek').oninput=()=>{if(source&&!isImage)source.currentTime=source.duration*$('#seek').value};
+$('#compare').onpointerdown=()=>{original=true;draw()};
+$('#compare').onpointerup=$('#compare').onpointerleave=$('#compare').onpointercancel=()=>{original=false;draw()};
+
 for(const [k,v] of Object.entries(TABS)){const b=document.createElement('button');b.textContent=v;b.dataset.t=k;b.onclick=()=>show(k);$('nav').append(b)}
 show('video');
 const api=(url,o={})=>fetch(url,{...o,headers:{'X-Saqil':'1'}});
@@ -290,6 +413,8 @@ async function watch(id,d,name){const s=d.querySelector('.s');let j;
   d.querySelector('button').hidden=true;
   if(j.state==='done'){const a=d.querySelector('a');a.href='api/jobs/'+id+'/file';a.hidden=false}}
 $('#go').onclick=()=>{const f=[...$('#files').files];$('#msg').textContent=f.length?'':'اختر ملف أول';
+  if(tab==='edit'){f.forEach(file=>{const p=new URLSearchParams({tool:file.type.startsWith('image/')?'image':'video',res:$('#edres').value,format:'jpg',quality:'high'});
+      for(const [id] of SLIDERS)p.set('e_'+id,$('#e_'+id).value);send(file,p)});return}
   if(tab==='compress'&&!$('[name=size]').value&&f.length)$('#msg').textContent='بدون حد للحجم: بينضغط بجودة "حجم أصغر"';
   f.forEach(file=>send(file,options()))};
 </script></body></html>"""
