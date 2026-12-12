@@ -54,6 +54,8 @@ def look(o):
     noise = {"light": "hqdn3d=2:1.5:3:2.5", "strong": "hqdn3d=6:4:8:6"}.get(o.get("denoise"))
     if noise:
         f.append(noise)
+    if o.get("color") == "hdr":  # local contrast ("clarity") + vibrance + fine detail
+        f += ["unsharp=13:13:0.9:13:13:0", "vibrance=intensity=0.35", "eq=contrast=1.08:saturation=1.12", "cas=0.5"]
     color = {"natural": "eq=contrast=1.04:saturation=1.08", "vivid": "eq=contrast=1.12:saturation=1.3",
              "cinema": "eq=contrast=1.1:saturation=0.9:gamma=0.97", "night": "eq=brightness=0.04:gamma=1.25:saturation=1.05",
              "bw": "hue=s=0,eq=contrast=1.12"}.get(o.get("color"))
@@ -238,7 +240,7 @@ button{cursor:pointer}nav button{padding:8px 2px}nav button[aria-pressed=true],#
 <label data-for="video">المقاس<select name="shape"><option value="">الأصلي</option><option value="vertical">طولي 9:16</option></select></label>
 <label data-for="video">الإطارات<select name="fps"><option value="">الأصلية</option><option value="30">30</option><option value="60f">60 سريع (دمج)</option><option value="60m">60 بتتبع الحركة (بطيء)</option></select></label>
 <label data-for="video">جودة الملف<select name="quality"><option value="max">أعلى</option><option value="high" selected>عالية</option><option value="small">حجم أصغر</option></select></label>
-<label data-for="video image">الألوان<select name="color"><option value="">بدون تغيير</option><option value="natural">طبيعي</option><option value="vivid">قوي</option><option value="cinema">سينمائي</option><option value="night">إضاءة ليلية</option><option value="bw">أبيض وأسود</option></select></label>
+<label data-for="video image">الألوان<select name="color"><option value="">بدون تغيير</option><option value="hdr">لمعة HDR</option><option value="natural">طبيعي</option><option value="vivid">قوي</option><option value="cinema">سينمائي</option><option value="night">إضاءة ليلية</option><option value="bw">أبيض وأسود</option></select></label>
 <label data-for="video image">إزالة التشويش<select name="denoise"><option value="">بدون</option><option value="light">خفيف</option><option value="strong">قوي</option></select></label>
 <label data-for="video image">الحدة<select name="sharp"><option value="0">بدون</option><option value="0.3">خفيفة</option><option value="0.6">متوسطة</option><option value="0.9">قوية</option></select></label>
 <label data-for="video">تثبيت الاهتزاز<select name="stabilize"><option value="">لا</option><option value="1">نعم</option></select></label>
