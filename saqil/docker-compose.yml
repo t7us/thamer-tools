@@ -1,0 +1,12 @@
+# No published ports: the existing Caddy (codeguard stack) serves it over HTTPS.
+services:
+  saqil:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    cpus: ${SAQIL_CPUS:-1.0}   # keep the other sites responsive while encoding
+    networks: [web]
+networks:
+  web:
+    external: true
+    name: ${SAQIL_NETWORK:-codeguard_default}

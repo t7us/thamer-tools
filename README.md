@@ -10,6 +10,7 @@ Everything needs only Python 3.8+ and works on projects written in **any languag
 | [`portscan`](portscan.py) | Fast multi-threaded TCP port scanner (use only on hosts you own or are authorized to test) |
 | [`hashtool`](hashtool.py) | Hash files, verify checksums, and detect changed files in a folder |
 | [`todofind`](todofind.py) | Lists TODO / FIXME / HACK notes across a project |
+| [`saqil`](saqil/) | Self-hosted web studio for video and image enhancement (needs FFmpeg) |
 
 ## Usage
 
