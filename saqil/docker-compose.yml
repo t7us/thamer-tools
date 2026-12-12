@@ -5,8 +5,10 @@ services:
     restart: unless-stopped
     env_file: .env
     cpus: ${SAQIL_CPUS:-1.0}   # keep the other sites responsive while encoding
+    mem_limit: ${SAQIL_MEM:-1g}
+    pids_limit: 200
     networks: [web]
 networks:
   web:
     external: true
-    name: ${SAQIL_NETWORK:-codeguard_default}
+    name: saqil_web   # created by the codeguard stack; only Caddy and Saqil join it

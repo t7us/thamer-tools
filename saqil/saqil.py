@@ -328,6 +328,9 @@ class Handler(BaseHTTPRequestHandler):
         if url.path != "/api/jobs" or not 0 < size <= MAX_BYTES:
             self.close_connection = True
             return self.reply(413, {"error": f"الحد {MAX_BYTES >> 20} م.ب"})
+        if shutil.disk_usage(WORK).free < size * 3 + (3 << 30):  # never fill the disk other sites use
+            self.close_connection = True
+            return self.reply(507, {"error": "مساحة السيرفر ما تكفي"})
         key = uuid.uuid4().hex
         folder = WORK / key
         folder.mkdir(parents=True)
