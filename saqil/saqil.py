@@ -15,7 +15,7 @@ if PUBLIC:
     PASSWORD = ""
 MAX_BYTES = int(os.getenv("SAQIL_PUBLIC_MB", "200") if PUBLIC else os.getenv("SAQIL_MAX_MB", "1024")) << 20
 KEEP_SECONDS = 3600 if PUBLIC else 6 * 3600
-MAX_SECONDS, MAX_PIXELS, MAX_QUEUE, PER_VISITOR, JOB_TIMEOUT = 180, 4096 * 2304, 6, 2, 900
+MAX_SECONDS, MAX_PIXELS, MAX_QUEUE, PER_VISITOR, JOB_TIMEOUT = 180, 4096 * 2304, 6, 2, 1800
 WORK = Path(os.getenv("SAQIL_DIR", tempfile.gettempdir() + "/saqil"))
 # only real media containers: blocks playlist tricks that would read server files
 SAFE = ["-protocol_whitelist", "file", "-format_whitelist",
@@ -43,8 +43,8 @@ def num(o, key, default, low, high):
 
 
 def scale_filter(short):
-    # short side -> target, never downscales, even dimensions
-    return (f"scale=w='if(lt(iw,ih),max(iw,{short}),-2)':h='if(lt(iw,ih),-2,max(ih,{short}))':flags=lanczos,"
+    # short side becomes exactly the chosen value (up or down), even dimensions
+    return (f"scale=w='if(lt(iw,ih),{short},-2)':h='if(lt(iw,ih),-2,{short})':flags=lanczos,"
             "scale=trunc(iw/2)*2:trunc(ih/2)*2")
 
 
@@ -74,7 +74,9 @@ def build(o, src, out_dir):
             raise ValueError("الأبعاد أكبر من المسموح")
         if duration > MAX_SECONDS:
             raise ValueError(f"أقصى طول للمقطع {MAX_SECONDS // 60} دقائق")
-        o = dict(o, res=str(min(num(o, "res", 0, 0, 2160), 1080)), upscale=str(min(num(o, "upscale", 1, 1, 4), 2)))
+        if video and video.get("width", 0) * video.get("height", 0) * num(o, "upscale", 1, 1, 4) ** 2 > 40_000_000 \
+                and tool == "image":
+            raise ValueError("الصورة بعد التكبير أكبر من المسموح")
     start = num(o, "from", 0, 0, 86400)
     end = num(o, "to", 0, 0, 86400)
     if end and end <= start:
@@ -159,7 +161,8 @@ def build(o, src, out_dir):
     else:
         rate = ["-crf", {"max": "16", "high": "19", "small": "25"}.get(o.get("quality"), "19")]
     graph = "[0:v:0]" + ",".join(f) + "[v]"
-    cmd = base + inp + ["-filter_complex", graph, "-map", "[v]", *acodec, "-c:v", "libx264", "-preset", "medium",
+    cmd = base + inp + ["-filter_complex", graph, "-map", "[v]", *acodec, "-c:v", "libx264", "-preset", "veryfast" if res > 1080 else "medium",  # large frames need less memory and time
+                        
                         *rate, "-movflags", "+faststart", "-map_metadata", "-1", str(out)]
     return [cmd], out, out_length
 
@@ -192,7 +195,14 @@ def worker():
                 if code and job["state"] != "cancelled":
                     raise ValueError("فشلت المعالجة: " + tail)
             if job["state"] != "cancelled":
-                job.update(state="done", progress=1, out=out, size=out.stat().st_size)
+                v = probe(out)[0]
+                info = ""
+                if v and out.suffix != ".mp3":
+                    info = f"{v['width']}×{v['height']}"
+                    if out.suffix == ".mp4":
+                        top, _, bottom = v.get("r_frame_rate", "0/1").partition("/")
+                        info += f" · {round(int(top) / max(1, int(bottom or 1)))} إطار"
+                job.update(state="done", progress=1, out=out, size=out.stat().st_size, info=info)
         except Exception as error:
             job.update(state="error", error=str(error))
 
@@ -224,7 +234,7 @@ button{cursor:pointer}nav button{padding:8px 2px}nav button[aria-pressed=true],#
 <input type="file" id="files" multiple>
 <small>تقدر تختار أكثر من ملف وتنضاف للطابور.</small>
 <div class="grid" id="opts">
-<label data-for="video">الدقة<select name="res"><option value="0">الأصلية</option><option value="1080" selected>1080</option><option value="1440">1440</option><option value="2160">4K</option></select></label>
+<label data-for="video">الدقة<select name="res"><option value="0">الأصلية</option><option value="720">720</option><option value="1080">1080</option><option value="1440">1440</option><option value="2160">4K</option></select></label>
 <label data-for="video">المقاس<select name="shape"><option value="">الأصلي</option><option value="vertical">طولي 9:16</option></select></label>
 <label data-for="video">الإطارات<select name="fps"><option value="">الأصلية</option><option value="30">30</option><option value="60f">60 سريع (دمج)</option><option value="60m">60 بتتبع الحركة (بطيء)</option></select></label>
 <label data-for="video">جودة الملف<select name="quality"><option value="max">أعلى</option><option value="high" selected>عالية</option><option value="small">حجم أصغر</option></select></label>
@@ -273,7 +283,7 @@ function send(file,params){const d=card(file.name), bar=d.querySelector('progres
 async function watch(id,d,name){const s=d.querySelector('.s');let j;
   try{j=await(await api('api/jobs/'+id)).json()}catch{return setTimeout(()=>watch(id,d,name),3000)}
   d.querySelector('progress').value=j.progress||0;
-  s.textContent={waiting:'في الطابور',running:'جاري المعالجة '+Math.round(j.progress*100)+'%',done:'جاهز ✓ '+(j.size/1048576).toFixed(1)+' م.ب',cancelled:'تم الإلغاء',error:j.error}[j.state]||j.error;
+  s.textContent={waiting:'في الطابور',running:'جاري المعالجة '+Math.round(j.progress*100)+'%',done:'جاهز ✓ '+(j.info?j.info+' · ':'')+(j.size/1048576).toFixed(1)+' م.ب',cancelled:'تم الإلغاء',error:j.error}[j.state]||j.error;
   if(j.state==='waiting'||j.state==='running')return setTimeout(()=>watch(id,d,name),1000);
   d.querySelector('button').hidden=true;
   if(j.state==='done'){const a=d.querySelector('a');a.href='api/jobs/'+id+'/file';a.hidden=false}}
@@ -323,7 +333,7 @@ class Handler(BaseHTTPRequestHandler):
         if not job:
             return self.reply(404, {"error": "غير موجود"})
         if parts[-1] != "file":
-            return self.reply(200, {k: job.get(k) for k in ("state", "progress", "error", "size")})
+            return self.reply(200, {k: job.get(k) for k in ("state", "progress", "error", "size", "info")})
         if job["state"] != "done":
             return self.reply(409, {"error": "ما جهز"})
         name = Path(job["name"]).stem[:60] + "-" + job["out"].name
