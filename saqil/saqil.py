@@ -10,8 +10,12 @@ from urllib.parse import parse_qs, quote, urlsplit
 HOST = os.getenv("SAQIL_HOST", "127.0.0.1")
 PORT = int(os.getenv("SAQIL_PORT", "8777"))
 PASSWORD = os.getenv("SAQIL_PASSWORD", "")
-MAX_BYTES = int(os.getenv("SAQIL_MAX_MB", "1024")) << 20
-KEEP_SECONDS = 6 * 3600
+PUBLIC = os.getenv("SAQIL_PUBLIC") == "1"  # open to everyone, no password, strict limits
+if PUBLIC:
+    PASSWORD = ""
+MAX_BYTES = int(os.getenv("SAQIL_PUBLIC_MB", "200") if PUBLIC else os.getenv("SAQIL_MAX_MB", "1024")) << 20
+KEEP_SECONDS = 3600 if PUBLIC else 6 * 3600
+MAX_SECONDS, MAX_PIXELS, MAX_QUEUE, PER_VISITOR, JOB_TIMEOUT = 180, 4096 * 2304, 6, 2, 900
 WORK = Path(os.getenv("SAQIL_DIR", tempfile.gettempdir() + "/saqil"))
 # only real media containers: blocks playlist tricks that would read server files
 SAFE = ["-protocol_whitelist", "file", "-format_whitelist",
@@ -65,6 +69,12 @@ def build(o, src, out_dir):
     """Turn options into (list of ffmpeg commands, output file, expected seconds)."""
     video, audio, duration = probe(src)
     tool = o.get("tool", "video")
+    if PUBLIC:
+        if video and video.get("width", 0) * video.get("height", 0) > MAX_PIXELS:
+            raise ValueError("الأبعاد أكبر من المسموح")
+        if duration > MAX_SECONDS:
+            raise ValueError(f"أقصى طول للمقطع {MAX_SECONDS // 60} دقائق")
+        o = dict(o, res=str(min(num(o, "res", 0, 0, 2160), 1080)), upscale=str(min(num(o, "upscale", 1, 1, 4), 2)))
     start = num(o, "from", 0, 0, 86400)
     end = num(o, "to", 0, 0, 86400)
     if end and end <= start:
@@ -168,11 +178,14 @@ def worker():
                     errors = open(job["dir"] / "log.txt", "w+")
                     job["proc"] = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=errors, text=True)
                     job["state"] = "running"
+                timer = threading.Timer(JOB_TIMEOUT if PUBLIC else 6 * 3600, job["proc"].kill)
+                timer.start()
                 for line in job["proc"].stdout:
                     key, _, value = line.strip().partition("=")
                     if key == "out_time_us" and value.isdigit():
                         job["progress"] = min(0.99, int(value) / 1e6 / seconds)
                 code = job["proc"].wait()
+                timer.cancel()
                 errors.seek(0)
                 tail = errors.read()[-300:].replace(str(job["dir"]), "")
                 errors.close()
@@ -186,7 +199,7 @@ def worker():
 
 def cleanup():
     while True:
-        time.sleep(600)
+        time.sleep(300)
         for key, job in list(jobs.items()):
             if time.time() - job["born"] > KEEP_SECONDS and job["state"] != "running":
                 shutil.rmtree(job["dir"], ignore_errors=True)
@@ -271,6 +284,8 @@ $('#go').onclick=()=>{const f=[...$('#files').files];$('#msg').textContent=f.len
 
 
 class Handler(BaseHTTPRequestHandler):
+    timeout = 60  # drops stalled connections
+
     def reply(self, code, body, kind="application/json", extra=()):
         data = body if isinstance(body, bytes) else (body if isinstance(body, str) else json.dumps(body)).encode()
         self.send_response(code)
@@ -331,6 +346,13 @@ class Handler(BaseHTTPRequestHandler):
         if shutil.disk_usage(WORK).free < size * 3 + (3 << 30):  # never fill the disk other sites use
             self.close_connection = True
             return self.reply(507, {"error": "مساحة السيرفر ما تكفي"})
+        # behind Caddy the last forwarded address is the real visitor
+        visitor = self.headers.get("X-Forwarded-For", self.client_address[0]).split(",")[-1].strip()
+        if PUBLIC:
+            active = [j for j in list(jobs.values()) if j["state"] in ("waiting", "running")]
+            if len(active) >= MAX_QUEUE or sum(j["visitor"] == visitor for j in active) >= PER_VISITOR:
+                self.close_connection = True
+                return self.reply(429, {"error": "الطابور مليان، جرّب بعد شوي"})
         key = uuid.uuid4().hex
         folder = WORK / key
         folder.mkdir(parents=True)
@@ -346,7 +368,7 @@ class Handler(BaseHTTPRequestHandler):
                 left -= len(chunk)
         opts = {k: v[0] for k, v in parse_qs(url.query).items()}
         jobs[key] = {"state": "waiting", "progress": 0, "dir": folder, "src": src, "opts": opts,
-                     "born": time.time(), "name": opts.get("name") or "video"}
+                     "born": time.time(), "visitor": visitor, "name": opts.get("name") or "video"}
         todo.put(key)
         self.reply(200, {"id": key})
 
@@ -370,7 +392,7 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
         raise SystemExit("ثبّت ffmpeg أول")
-    if HOST not in ("127.0.0.1", "localhost") and len(PASSWORD) < 10:
+    if HOST not in ("127.0.0.1", "localhost") and len(PASSWORD) < 10 and not PUBLIC:
         raise SystemExit("للفتح على الشبكة حط SAQIL_PASSWORD من 10 خانات على الأقل")
     shutil.rmtree(WORK, ignore_errors=True) if "SAQIL_DIR" not in os.environ else None
     WORK.mkdir(parents=True, exist_ok=True)
