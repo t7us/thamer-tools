@@ -1,0 +1,22 @@
+name: saqil-deploy
+on:
+  push:
+    branches: [main]
+    paths: ["saqil/**"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      HOST: ${{ secrets.OCI_HOST }}
+    steps:
+      - name: Update server
+        if: env.HOST != ''
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.OCI_HOST }}
+          username: ${{ secrets.OCI_USER }}
+          key: ${{ secrets.OCI_SSH_KEY }}
+          script: cd ~/thamer-tools && git pull --ff-only && bash saqil/deploy.sh
