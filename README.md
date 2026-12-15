@@ -50,3 +50,4 @@ Add new detection patterns in `PATTERNS` (secretscan) or languages in `LANGS` (c
 ## License
 
 MIT
+
